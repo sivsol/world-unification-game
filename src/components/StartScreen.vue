@@ -16,7 +16,7 @@ defineEmits(['update:selectedNationId', 'update:selectedDifficultyId', 'start', 
       <p class="eyebrow">那就战！</p>
       <h1>世界统一模拟器 · 第一版骨架</h1>
       <p class="intro">
-        选择一个国家开始发展。当前版本已经接入国家、地图节点、建设、科技、战斗、外交、事件和存档规则，可以先跑完整流程，再继续精修数值与演出。
+        选择一个国家开始发展。当前版本已经接入前后端分离架构，后端负责存档、推进天数、建设、科技、战斗、外交和事件结算。
       </p>
 
       <div class="nation-grid">
@@ -45,7 +45,7 @@ defineEmits(['update:selectedNationId', 'update:selectedDifficultyId', 'start', 
         </label>
         <button class="primary" @click="$emit('start')">开始新游戏</button>
         <button v-if="loadedSaveExists" @click="$emit('continue')">继续存档</button>
-        <button v-if="loadedSaveExists" class="ghost" @click="$emit('reset-save')">清除存档</button>
+        <button v-if="loadedSaveExists" class="ghost" @click="$emit('reset-save')">删除存档</button>
       </div>
     </section>
   </main>

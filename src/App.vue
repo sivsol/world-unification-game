@@ -11,31 +11,17 @@ import BuildPage from './pages/BuildPage.vue'
 import EventsPage from './pages/EventsPage.vue'
 import ExternalPage from './pages/ExternalPage.vue'
 import TechPage from './pages/TechPage.vue'
-import {
-  advanceOneDay,
-  canAttackNode,
-  clearSave,
-  createNewGame,
-  hasSaveGame,
-  loadGame,
-  performDiplomacyAction,
-  performNationalAction,
-  resolvePendingEventChoice,
-  resolvePlayerAttack,
-  saveGame,
-  startConstruction,
-  startResearch,
-  updateBuildingWorkers,
-  updateFormation,
-  updateFormationType,
-  updatePolicy,
-} from './utils/gameEngine'
+import * as gameApi from './services/gameApi'
+import { canAttackNode } from './utils/gameEngine'
 
 const state = ref(null)
+const currentGameId = ref('')
 const selectedNationId = ref('N01')
 const selectedDifficultyId = ref('standard')
 const loadedSaveExists = ref(false)
 const activePage = ref('build')
+const serverError = ref('')
+const syncing = ref(false)
 let tickTimer = null
 let autoSaveTimer = null
 
@@ -59,7 +45,7 @@ const pendingEventNode = computed(() => {
 onMounted(() => {
   refreshSaveStatus()
   autoSaveTimer = window.setInterval(() => {
-    if (state.value) persist()
+    if (state.value) persistState()
   }, GAME_RULES.autoSaveIntervalMs)
 })
 
@@ -75,7 +61,7 @@ watch(
     tickTimer = null
     if (!state.value || state.value.paused || state.value.gameOver || state.value.pendingEvent) return
     tickTimer = window.setInterval(() => {
-      commit(advanceOneDay(state.value))
+      nextDay(1)
     }, (GAME_RULES.secondsPerGameDay * 1000) / state.value.speed)
   },
 )
@@ -83,61 +69,103 @@ watch(
 watch(
   () => state.value?.pendingEvent?.id,
   (eventId) => {
-    if (eventId && state.value?.pauseOnMajorEvent) state.value.paused = true
+    if (eventId && state.value?.pauseOnMajorEvent) {
+      state.value.paused = true
+      persistState()
+    }
   },
 )
 
 async function refreshSaveStatus() {
-  loadedSaveExists.value = await hasSaveGame()
+  await withServerError(async () => {
+    const activeId = gameApi.getActiveGameId()
+    if (activeId) {
+      try {
+        await gameApi.getGame(activeId)
+        currentGameId.value = activeId
+        loadedSaveExists.value = true
+        return
+      } catch {
+        gameApi.setActiveGameId('')
+      }
+    }
+
+    const games = await gameApi.listGames()
+    loadedSaveExists.value = games.length > 0
+    currentGameId.value = games[0]?.id || ''
+    if (currentGameId.value) gameApi.setActiveGameId(currentGameId.value)
+  })
 }
 
-function commit(nextState, shouldSave = true) {
-  state.value = nextState
-  if (shouldSave) persist()
-}
-
-async function persist() {
-  if (!state.value) return
-  await saveGame(state.value)
+function commitGame(game) {
+  if (!game) return
+  currentGameId.value = game.id
+  gameApi.setActiveGameId(game.id)
+  state.value = game.state
   loadedSaveExists.value = true
 }
 
+async function persistState() {
+  if (!state.value || !currentGameId.value || syncing.value) return
+  await withServerError(async () => {
+    const game = await gameApi.replaceGameState(currentGameId.value, state.value)
+    commitGame(game)
+  })
+}
+
 async function startGame() {
-  state.value = createNewGame(selectedNationId.value, selectedDifficultyId.value)
-  activePage.value = 'build'
-  await persist()
+  await runServerAction(async () => {
+    const game = await gameApi.createGame({
+      playerNationId: selectedNationId.value,
+      difficultyId: selectedDifficultyId.value,
+      name: `${NATIONS[selectedNationId.value].name} · ${DIFFICULTIES[selectedDifficultyId.value].name}`,
+    })
+    commitGame(game)
+    activePage.value = 'build'
+  })
 }
 
 async function continueGame() {
-  const save = await loadGame()
-  if (save) {
-    state.value = save
+  await runServerAction(async () => {
+    let gameId = currentGameId.value || gameApi.getActiveGameId()
+    if (!gameId) {
+      const games = await gameApi.listGames()
+      gameId = games[0]?.id || ''
+    }
+    if (!gameId) return
+    const game = await gameApi.getGame(gameId)
+    commitGame(game)
     activePage.value = 'build'
-  }
+  })
 }
 
 async function resetSave() {
-  await clearSave()
-  loadedSaveExists.value = false
+  await runServerAction(async () => {
+    const gameId = currentGameId.value || gameApi.getActiveGameId()
+    if (gameId) await gameApi.deleteGame(gameId)
+    state.value = null
+    currentGameId.value = ''
+    gameApi.setActiveGameId('')
+    await refreshSaveStatus()
+  })
 }
 
 function setPaused(paused) {
   state.value.paused = paused
-  persist()
+  persistState()
 }
 
 function setSpeed(speed) {
   state.value.speed = speed
-  persist()
+  persistState()
 }
 
-function nextDay(days = 1) {
-  let next = state.value
-  for (let i = 0; i < days; i += 1) {
-    next = advanceOneDay(next)
-    if (next.pendingEvent || next.gameOver) break
-  }
-  commit(next)
+async function nextDay(days = 1) {
+  if (!currentGameId.value || syncing.value) return
+  await runServerAction(async () => {
+    const game = await gameApi.advanceDays(currentGameId.value, days)
+    commitGame(game)
+  })
 }
 
 function selectNode(nodeId) {
@@ -145,13 +173,13 @@ function selectNode(nodeId) {
   if (state.value.nodes[nodeId]?.ownerId !== state.value.playerNationId && canAttackNode(state.value, nodeId)) {
     state.value.selectedTargetId = nodeId
   }
-  persist()
+  persistState()
 }
 
 function selectTarget(nodeId) {
   state.value.selectedTargetId = nodeId
   state.value.selectedNodeId = nodeId
-  persist()
+  persistState()
 }
 
 async function manualSave() {
@@ -160,70 +188,104 @@ async function manualSave() {
     day: state.value.day,
     type: 'system',
     title: '手动存档',
-    text: '当前进度已保存到本机浏览器。',
+    text: '当前进度已保存到后端存档。',
     major: false,
   })
-  await persist()
+  await persistState()
 }
 
 function resolveEvent(choiceId) {
-  commit(resolvePendingEventChoice(state.value, choiceId))
+  if (!state.value?.pendingEvent) return
+  runServerAction(async () => {
+    const game = await gameApi.resolveEvent(currentGameId.value, state.value.pendingEvent.id, choiceId)
+    commitGame(game)
+  })
 }
 
 function changePolicy({ type, value }) {
-  commit(updatePolicy(state.value, type, value))
+  runServerAction(async () => commitGame(await gameApi.updatePolicy(currentGameId.value, { type, value })))
 }
 
 function build(buildingId) {
-  commit(startConstruction(state.value, buildingId))
+  runServerAction(async () => commitGame(await gameApi.build(currentGameId.value, buildingId)))
 }
 
 function changeBuildingWorkers({ buildingId, value }) {
-  commit(updateBuildingWorkers(state.value, buildingId, value))
+  runServerAction(async () => commitGame(await gameApi.updateWorkers(currentGameId.value, { buildingId, value })))
 }
 
 function research(techId) {
-  commit(startResearch(state.value, techId))
+  runServerAction(async () => commitGame(await gameApi.research(currentGameId.value, techId)))
 }
 
 function changeFormationType(formationId) {
-  commit(updateFormationType(state.value, formationId))
+  runServerAction(async () => commitGame(await gameApi.updateFormationType(currentGameId.value, formationId)))
 }
 
 function changeFormation({ path, value }) {
-  commit(updateFormation(state.value, path, value))
+  runServerAction(async () => commitGame(await gameApi.updateFormation(currentGameId.value, { path, value })))
 }
 
 function action(actionId) {
-  commit(performNationalAction(state.value, actionId, selectedTarget.value?.id))
+  runServerAction(async () =>
+    commitGame(await gameApi.nationalAction(currentGameId.value, { actionId, targetNodeId: selectedTarget.value?.id })),
+  )
 }
 
 function diplomacy({ targetNationId, actionId }) {
-  commit(performDiplomacyAction(state.value, targetNationId, actionId))
+  runServerAction(async () => commitGame(await gameApi.diplomacyAction(currentGameId.value, { targetNationId, actionId })))
 }
 
 function attack(mode) {
   if (!selectedTarget.value) return
-  const next = resolvePlayerAttack(state.value, selectedTarget.value.id, mode)
-  if (next.pauseOnMajorEvent) next.paused = true
-  commit(next)
+  runServerAction(async () =>
+    commitGame(await gameApi.attack(currentGameId.value, { targetNodeId: selectedTarget.value.id, attackMode: mode })),
+  )
+}
+
+async function runServerAction(action) {
+  if (syncing.value) return
+  syncing.value = true
+  serverError.value = ''
+  try {
+    await action()
+  } catch (error) {
+    serverError.value = error.message || '后端请求失败。'
+    console.error(error)
+  } finally {
+    syncing.value = false
+  }
+}
+
+async function withServerError(action) {
+  serverError.value = ''
+  try {
+    await action()
+  } catch (error) {
+    serverError.value = error.message || '后端请求失败。'
+    console.error(error)
+  }
 }
 </script>
 
 <template>
-  <StartScreen
-    v-if="!state"
-    v-model:selected-nation-id="selectedNationId"
-    v-model:selected-difficulty-id="selectedDifficultyId"
-    :selectable-nations="selectableNations"
-    :difficulties="DIFFICULTIES"
-    :loaded-save-exists="loadedSaveExists"
-    @start="startGame"
-    @continue="continueGame"
-    @reset-save="resetSave"
-  />
+  <template v-if="!state">
+    <p v-if="serverError" class="sync-error start-error">{{ serverError }}</p>
+    <StartScreen
+      v-model:selected-nation-id="selectedNationId"
+      v-model:selected-difficulty-id="selectedDifficultyId"
+      :selectable-nations="selectableNations"
+      :difficulties="DIFFICULTIES"
+      :loaded-save-exists="loadedSaveExists"
+      @start="startGame"
+      @continue="continueGame"
+      @reset-save="resetSave"
+    />
+  </template>
 
   <main v-else class="game-shell">
+    <p v-if="serverError" class="sync-error">{{ serverError }}</p>
+
     <GameTopbar
       :state="state"
       :player-nation="playerNation"
