@@ -25,6 +25,8 @@ for (const fileUrl of envFiles) {
 export const env = {
   rootDir,
   port: Number(process.env.PORT || 8787),
+  databaseUrl: process.env.DATABASE_URL || 'postgres://postgres:123456@localhost:5432/world_unification_game',
+  databaseSsl: process.env.DATABASE_SSL === 'true',
   openaiApiKey: process.env.OPENAI_API_KEY || '',
   openaiModel: process.env.OPENAI_MODEL || '',
 }

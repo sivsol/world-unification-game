@@ -4,9 +4,24 @@
 
 - 前端：Vue 3 + Vite，负责页面展示、玩家输入和地图交互。
 - 后端：Node.js 原生 HTTP 服务，负责存档、推进天数、建设、科技、外交、战争、事件和 AI 国家行为结算。
+- 数据库：PostgreSQL，负责保存游戏存档。
 - 共享规则：`shared/` 保存游戏数据和游戏引擎，前端和后端共用同一份规则。
 
 ## 启动开发环境
+
+先准备环境变量：
+
+```sh
+copy .env.example .env
+```
+
+然后根据本机 PostgreSQL 配置修改 `.env` 里的 `DATABASE_URL`。
+
+初始化数据库表：
+
+```sh
+npm run db:init
+```
 
 先启动后端：
 
@@ -30,6 +45,7 @@ http://localhost:8787
 
 ```sh
 npm install
+npm run db:init
 npm run server
 npm run dev
 npm run build
@@ -47,6 +63,8 @@ src/
 
 server/
   index.js         后端入口
+  db/              PostgreSQL 连接、建表 SQL、初始化脚本
+  repositories/    数据库存取层
   routes/          接口路由
   services/        后端业务逻辑和存档服务
   lib/             HTTP、错误处理、路由工具
@@ -59,13 +77,19 @@ shared/
 
 ## 后端存档
 
-当前后端存档使用本地 JSON 文件，位置：
+当前后端存档使用 PostgreSQL，默认连接串：
 
 ```text
-server/.data/saves/
+postgres://postgres:postgres@localhost:5432/world_unification_game
 ```
 
-这个目录不会提交到 Git。后续如果要升级成 PostgreSQL / MySQL，可以优先替换 `server/services/gameStore.js`。
+可以通过 `.env` 中的 `DATABASE_URL` 修改。
+
+建表 SQL 位于：
+
+```text
+server/db/schema.sql
+```
 
 ## AI 事件文案
 

@@ -21,7 +21,7 @@ import {
   readGameRecord,
   toGameMeta,
   writeGameRecord,
-} from './gameStore.js'
+} from '../repositories/gameRepository.js'
 
 export async function listGames() {
   return listGameRecords()

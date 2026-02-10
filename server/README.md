@@ -1,8 +1,24 @@
 # 后端架构说明
 
-这个目录先搭的是“游戏世界运行器”的后端骨架，当前不依赖 Express/Prisma，使用 Node 原生 HTTP 服务，方便先跑通。
+这个目录是“游戏世界运行器”的后端骨架，当前不依赖 Express/Prisma，使用 Node 原生 HTTP 服务，并使用 PostgreSQL 保存游戏存档。
+
+## 环境变量
+
+可以在项目根目录 `.env` 或 `server/.env` 中配置：
+
+```bash
+PORT=8787
+DATABASE_URL=postgres://postgres:postgres@localhost:5432/world_unification_game
+DATABASE_SSL=false
+```
 
 ## 启动
+
+第一次使用前先初始化数据库表：
+
+```bash
+npm run db:init
+```
 
 ```bash
 npm run server
@@ -37,9 +53,19 @@ npm run dev:server
 
 ## 存档
 
-当前存档写入 `server/.data/saves/`，一个游戏一个 JSON 文件。
+当前存档写入 PostgreSQL 的 `game_saves` 表。
 
-后续如果要升级数据库，建议先把 `server/services/gameStore.js` 替换为 Prisma/PostgreSQL 实现，其他路由和业务层可以基本不动。
+表结构位于：
+
+```text
+server/db/schema.sql
+```
+
+数据库访问层位于：
+
+```text
+server/repositories/gameRepository.js
+```
 
 ## AI 文案接口
 
