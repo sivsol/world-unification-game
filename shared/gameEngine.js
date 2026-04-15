@@ -21,6 +21,14 @@ const BUILDING_WORKER_CAPACITY_PER_LEVEL = 500
 const BASE_USABLE_LAND_RATIO = 0.04
 const MIN_STARTING_USABLE_LAND = 18
 const BASE_BUILDING_LEVEL_CAP = 1
+const PLAYER_INITIAL_EVENT_COOLDOWN = [2, 4]
+const AI_INITIAL_EVENT_COOLDOWN = [3, 6]
+const PLAYER_MINOR_EVENT_COOLDOWN = [2, 5]
+const PLAYER_MAJOR_EVENT_COOLDOWN = [5, 10]
+const AI_EVENT_MISS_COOLDOWN = [1, 3]
+const AI_EVENT_EMPTY_COOLDOWN = [2, 5]
+const AI_GLOBAL_EVENT_COOLDOWN_PEACE = [1, 2]
+const AI_GLOBAL_EVENT_COOLDOWN_ACTIVE_ROUTE = [1, 2]
 const SCALABLE_STARTING_RESOURCES = new Set([
   'food',
   'gold',
@@ -86,7 +94,7 @@ export function createNewGame(playerNationId, difficultyId = 'standard') {
           tradeFocus: [],
           embargoes: [],
           lastEventDay: 0,
-          eventCooldown: randomInt(4, 9),
+          eventCooldown: isPlayer ? randomInt(...PLAYER_INITIAL_EVENT_COOLDOWN) : randomInt(...AI_INITIAL_EVENT_COOLDOWN),
           ...starting,
           growthFactor: isPlayer
             ? difficulty.playerGrowth
@@ -129,7 +137,7 @@ export function createNewGame(playerNationId, difficultyId = 'standard') {
     eventHistory: [],
     aiIntel: {},
     lastAiEventDay: 0,
-    aiEventCooldown: randomInt(2, 4),
+    aiEventCooldown: randomInt(...AI_GLOBAL_EVENT_COOLDOWN_PEACE),
     logs: [
       {
         id: cryptoId(),
@@ -634,6 +642,7 @@ function maybeTriggerRandomEvents(state) {
 function maybeTriggerPlayerRandomEvent(state) {
   const player = state.nations[state.playerNationId]
   if (state.pendingEvent) return
+  player.eventCooldown = Math.min(Number(player.eventCooldown || PLAYER_MINOR_EVENT_COOLDOWN[1]), PLAYER_MINOR_EVENT_COOLDOWN[1])
   if (state.day - player.lastEventDay < player.eventCooldown) return
 
   const candidate = chooseEventCandidate(state, state.playerNationId, EVENT_POOL)
@@ -641,15 +650,19 @@ function maybeTriggerPlayerRandomEvent(state) {
 
   const { event, node } = candidate
   const pendingEvent = createInteractiveEvent(state, event, node, state.playerNationId)
-  state.pendingEvent = pendingEvent
-  if (pendingEvent.major ? state.pauseOnMajorEvent : true) state.paused = true
+  if (pendingEvent.major && state.pauseOnMajorEvent) {
+    state.pendingEvent = pendingEvent
+    state.paused = true
+  } else {
+    autoResolvePlayerEvent(state, pendingEvent, node)
+  }
   player.lastEventDay = state.day
-  player.eventCooldown = randomInt(event.minDay, event.maxDay)
+  player.eventCooldown = getPlayerEventCooldown(pendingEvent)
 }
 
 function maybeTriggerAiNationRandomEvents(state) {
   const lastAiEventDay = Number(state.lastAiEventDay || 0)
-  const aiEventCooldown = Number(state.aiEventCooldown || 2)
+  const aiEventCooldown = Math.min(Number(state.aiEventCooldown || AI_GLOBAL_EVENT_COOLDOWN_PEACE[1]), AI_GLOBAL_EVENT_COOLDOWN_PEACE[1])
   if (state.day - lastAiEventDay < aiEventCooldown) return
 
   const aiNationIds = shuffleItems(
@@ -662,29 +675,77 @@ function maybeTriggerAiNationRandomEvents(state) {
     if (triggered >= maxEventsPerDay) break
     const nation = state.nations[nationId]
     const lastEventDay = Number(nation.lastEventDay || 0)
-    const eventCooldown = Number(nation.eventCooldown || 6)
+    const eventCooldown = Math.min(Number(nation.eventCooldown || AI_INITIAL_EVENT_COOLDOWN[1]), AI_INITIAL_EVENT_COOLDOWN[1])
     if (state.day - lastEventDay < eventCooldown) continue
 
     if (Math.random() > getAiRandomEventChance(state, nationId)) {
       nation.lastEventDay = state.day
-      nation.eventCooldown = randomInt(2, 5)
+      nation.eventCooldown = randomInt(...AI_EVENT_MISS_COOLDOWN)
       continue
     }
 
     const candidate = chooseEventCandidate(state, nationId, AI_EVENT_POOL)
     if (!candidate) {
       nation.lastEventDay = state.day
-      nation.eventCooldown = randomInt(4, 8)
+      nation.eventCooldown = randomInt(...AI_EVENT_EMPTY_COOLDOWN)
       continue
     }
 
     applyAiRandomEvent(state, nationId, candidate.event, candidate.node)
     nation.lastEventDay = state.day
-    nation.eventCooldown = randomInt(candidate.event.minDay, candidate.event.maxDay)
+    nation.eventCooldown = getAiEventCooldown(candidate.event)
     state.lastAiEventDay = state.day
-    state.aiEventCooldown = state.route ? randomInt(1, 3) : randomInt(2, 4)
+    state.aiEventCooldown = state.route
+      ? randomInt(...AI_GLOBAL_EVENT_COOLDOWN_ACTIVE_ROUTE)
+      : randomInt(...AI_GLOBAL_EVENT_COOLDOWN_PEACE)
     triggered += 1
   }
+}
+
+function autoResolvePlayerEvent(state, event, node) {
+  const choice = getAutoEventChoice(event)
+  const resultText = applyEventChoiceEffect(state, event, choice.id, node)
+  if (!state.eventHistory) state.eventHistory = []
+  state.eventHistory.unshift({
+    ...event,
+    resolvedDay: state.day,
+    choiceId: choice.id,
+    choiceLabel: `${choice.label}（自动处理）`,
+    resultText,
+    autoResolved: true,
+  })
+  state.eventHistory = state.eventHistory.slice(0, 80)
+
+  addLog(state, {
+    type: 'event',
+    title: `${event.title}：${choice.label}`,
+    text: `${resultText}（普通事件已自动按预案处理，可在事件记录中回看。）`,
+    major: false,
+  })
+}
+
+function getAutoEventChoice(event) {
+  const preferredChoices = {
+    foodLoss: 'relief',
+    oreLoss: 'rescue',
+    harvest: 'store',
+    bandits: 'suppress',
+    caravan: 'fairTrade',
+    pilgrimage: 'blessPeople',
+  }
+  const preferredId = preferredChoices[event.effect]
+  return event.options.find((item) => item.id === preferredId) || event.options[0]
+}
+
+function getPlayerEventCooldown(event) {
+  if (event.major) return randomInt(...PLAYER_MAJOR_EVENT_COOLDOWN)
+  return randomInt(...PLAYER_MINOR_EVENT_COOLDOWN)
+}
+
+function getAiEventCooldown(event) {
+  const min = Math.max(2, Math.floor((event.minDay || 4) * 0.55))
+  const max = Math.max(min + 1, Math.ceil((event.maxDay || 8) * 0.65))
+  return randomInt(min, max)
 }
 
 function chooseEventCandidate(state, nationId, pool) {

@@ -49,7 +49,9 @@ npm run dev:server
 - `POST /api/games/:id/actions/diplomacy`：外交行动
 - `POST /api/games/:id/actions/attack`：发动战争
 - `POST /api/games/:id/events/:eventId/resolve`：处理玩家事件
-- `POST /api/ai-events/generate-text`：AI 事件文案生成占位接口
+- `GET /api/ai-events/status`：AI 接口配置状态
+- `POST /api/ai-events/test`：AI 接口连通测试
+- `POST /api/ai-events/generate-text`：AI 事件文案生成
 
 ## 存档
 
@@ -71,14 +73,42 @@ server/repositories/gameRepository.js
 
 当前 AI 接口支持两种模式：
 
-1. 没有配置 `OPENAI_API_KEY` 或 `OPENAI_MODEL`：返回本地兜底文案。
-2. 配置后：调用 OpenAI Responses API，并要求返回固定 JSON 字段。
+1. 没有配置 API Key 或模型：返回本地兜底文案。
+2. 配置后：调用模型兼容接口，并要求返回固定 JSON 字段。
+3. 游戏推进天数时，新发生的 AI 国家随机事件会自动尝试生成 AI 文案。
 
 推荐在 `.env` 或 `server/.env` 中配置：
 
 ```bash
-OPENAI_API_KEY=你的 key
-OPENAI_MODEL=你要使用的模型
+DASHSCOPE_API_KEY=你的阿里云百炼 key
+AI_EVENT_PROVIDER=dashscope
+AI_EVENT_API_MODE=chat
+AI_EVENT_API_KEY_ENV=DASHSCOPE_API_KEY
+OPENAI_MODEL=qwen3.6-flash
+OPENAI_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
+OPENAI_PROXY_URL=
+AI_EVENT_TEXT_ENABLED=true
+AI_EVENT_TEXT_TIMEOUT_MS=12000
+AI_EVENT_TEST_TIMEOUT_MS=30000
 ```
 
 注意：AI 只生成标题和描述，不直接改变游戏数值。数值仍由本地规则引擎结算。
+
+可以通过下面两个接口检查 AI 是否真正接入：
+
+- `GET /api/ai-events/status`：查看是否配置了 Key、模型、当前 provider。
+- `POST /api/ai-events/test`：真正向模型接口发起一次测试请求。
+
+也可以直接运行：
+
+```bash
+npm run ai:test
+```
+
+如果测试提示命令行无法连接模型接口，但浏览器能访问，通常是后端 Node 进程没有走你的代理/VPN。可以把代理软件里的 HTTP/Mixed 端口填到 `OPENAI_PROXY_URL`，例如：
+
+```bash
+OPENAI_PROXY_URL=http://127.0.0.1:7890
+```
+
+注意：`OPENAI_PROXY_URL` 是代理端口；`OPENAI_BASE_URL` 是 OpenAI 兼容 API 地址。不要把这两个填反。

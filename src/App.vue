@@ -22,6 +22,7 @@ const loadedSaveExists = ref(false)
 const activePage = ref('build')
 const serverError = ref('')
 const syncing = ref(false)
+const actionMessage = ref('')
 let tickTimer = null
 let autoSaveTimer = null
 
@@ -161,11 +162,15 @@ function setSpeed(speed) {
 }
 
 async function nextDay(days = 1) {
-  if (!currentGameId.value || syncing.value) return
+  if (!currentGameId.value) return
+  if (state.value?.pendingEvent) {
+    serverError.value = '当前有待处理事件，请先处理事件后再推进时间。'
+    return
+  }
   await runServerAction(async () => {
     const game = await gameApi.advanceDays(currentGameId.value, days)
     commitGame(game)
-  })
+  }, `正在推进 ${days} 天并结算事件...`)
 }
 
 function selectNode(nodeId) {
@@ -199,7 +204,7 @@ function resolveEvent(choiceId) {
   runServerAction(async () => {
     const game = await gameApi.resolveEvent(currentGameId.value, state.value.pendingEvent.id, choiceId)
     commitGame(game)
-  })
+  }, '正在处理事件并继续游戏...')
 }
 
 function changePolicy({ type, value }) {
@@ -243,9 +248,13 @@ function attack(mode) {
   )
 }
 
-async function runServerAction(action) {
-  if (syncing.value) return
+async function runServerAction(action, message = '正在同步游戏状态...') {
+  if (syncing.value) {
+    serverError.value = '上一条操作还在结算中，请稍等一下。'
+    return
+  }
   syncing.value = true
+  actionMessage.value = message
   serverError.value = ''
   try {
     await action()
@@ -254,6 +263,7 @@ async function runServerAction(action) {
     console.error(error)
   } finally {
     syncing.value = false
+    actionMessage.value = ''
   }
 }
 
@@ -291,6 +301,8 @@ async function withServerError(action) {
       :player-nation="playerNation"
       :difficulty="DIFFICULTIES[state.difficultyId]"
       :speed-options="GAME_RULES.speedOptions"
+      :syncing="syncing"
+      :action-message="actionMessage"
       @set-speed="setSpeed"
       @set-paused="setPaused"
       @next-day="nextDay"

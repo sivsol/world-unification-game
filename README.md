@@ -93,17 +93,43 @@ server/db/schema.sql
 
 ## AI 事件文案
 
-后端已经预留 AI 事件文案接口：
+后端已经接入 AI 事件文案生成。AI 只负责生成标题、描述、公开情报和结果文本，不直接修改游戏数值。
 
 ```text
 POST /api/ai-events/generate-text
 ```
 
-如果没有配置 OpenAI Key，会返回本地兜底文案。
+游戏推进天数时，后端会自动检查这次新发生的 AI 国家随机事件，并调用该服务生成文案。如果没有配置 API Key，或者调用失败，会自动使用本地兜底文案，不影响游戏继续运行。
 
 可在 `.env` 或 `server/.env` 中配置：
 
 ```sh
-OPENAI_API_KEY=你的 key
-OPENAI_MODEL=你要使用的模型
+DASHSCOPE_API_KEY=你的阿里云百炼 key
+AI_EVENT_PROVIDER=dashscope
+AI_EVENT_API_MODE=chat
+AI_EVENT_API_KEY_ENV=DASHSCOPE_API_KEY
+OPENAI_MODEL=qwen3.6-flash
+OPENAI_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
+OPENAI_PROXY_URL=
+AI_EVENT_TEXT_ENABLED=true
+AI_EVENT_TEXT_TIMEOUT_MS=12000
+AI_EVENT_TEST_TIMEOUT_MS=30000
 ```
+
+注意：不要把真实 API Key 提交到 Git。
+
+检查后端是否真的连上模型接口：
+
+```sh
+npm run ai:test
+```
+
+如果连接成功，后续 AI 国家事件会优先使用模型生成文案；如果失败，会显示失败原因并继续使用本地兜底文案。
+
+如果测试提示命令行无法连接模型接口，但浏览器能访问，通常是后端 Node 进程没有走你的代理/VPN。可以把代理软件里的 HTTP/Mixed 端口填到 `OPENAI_PROXY_URL`，例如：
+
+```sh
+OPENAI_PROXY_URL=http://127.0.0.1:7890
+```
+
+注意：`OPENAI_PROXY_URL` 是代理端口；`OPENAI_BASE_URL` 是 OpenAI 兼容 API 地址。不要把这两个填反。

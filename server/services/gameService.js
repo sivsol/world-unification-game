@@ -12,7 +12,7 @@ import {
   updateFormationType,
   updatePolicy,
 } from '../../shared/gameEngine.js'
-import { DIFFICULTIES, NATIONS } from '../../shared/gameData.js'
+import { AI_EVENT_POOL, DIFFICULTIES, NATIONS } from '../../shared/gameData.js'
 import { badRequest } from '../lib/errors.js'
 import {
   createGameRecord,
@@ -22,6 +22,7 @@ import {
   toGameMeta,
   writeGameRecord,
 } from '../repositories/gameRepository.js'
+import { generateAiEventText } from './aiEventService.js'
 
 export async function listGames() {
   return listGameRecords()
@@ -53,7 +54,8 @@ export async function deleteGame(id) {
 }
 
 export async function advanceGameDays(id, { days = 1, autoResolvePending = false, choiceId = null } = {}) {
-  return mutateGame(id, (state) => {
+  return mutateGame(id, async (state) => {
+    const previousAiEventIds = getAiAutoEventIds(state)
     const totalDays = Math.max(1, Math.min(30, Number(days || 1)))
     let next = state
     for (let i = 0; i < totalDays; i += 1) {
@@ -65,6 +67,7 @@ export async function advanceGameDays(id, { days = 1, autoResolvePending = false
       next = advanceOneDay(next)
       if (next.pendingEvent && !autoResolvePending) break
     }
+    await enrichNewAiEventTexts(next, previousAiEventIds)
     return next
   })
 }
@@ -122,14 +125,157 @@ export async function resolveGameEvent(id, eventId, { choiceId }) {
   return mutateGame(id, (state) => {
     if (!state.pendingEvent) throw badRequest('当前没有待处理事件。')
     if (eventId && state.pendingEvent.id !== eventId) throw badRequest('事件 ID 与当前待处理事件不一致。')
-    return resolvePendingEventChoice(state, choiceId)
+    const next = resolvePendingEventChoice(state, choiceId)
+    if (!next.gameOver) next.paused = false
+    return next
   })
 }
 
 async function mutateGame(id, mutator) {
   const record = await readGameRecord(id)
-  record.state = mutator(record.state)
+  record.state = await mutator(record.state)
   return serializeGame(await writeGameRecord(record))
+}
+
+function getAiAutoEventIds(state) {
+  return new Set((state.eventHistory || []).filter((event) => event.choiceId === 'ai-auto').map((event) => event.id))
+}
+
+async function enrichNewAiEventTexts(state, previousAiEventIds) {
+  const newEvents = (state.eventHistory || []).filter(
+    (event) => event.choiceId === 'ai-auto' && !previousAiEventIds.has(event.id) && !event.aiTextProvider,
+  )
+  if (!newEvents.length) return
+
+  const enrichedEvents = await Promise.all(
+    [...newEvents].reverse().map(async (event) => {
+      const seed = createAiEventSeed(state, event)
+      const aiText = await generateAiEventText(seed)
+      return { event, aiText }
+    }),
+  )
+
+  for (const { event, aiText } of enrichedEvents) {
+    applyAiTextToStateEvent(state, event, aiText)
+  }
+}
+
+function createAiEventSeed(state, event) {
+  const nationConfig = NATIONS[event.nationId] || {}
+  const nation = state.nations?.[event.nationId] || {}
+  const node = event.nodeId ? state.nodes?.[event.nodeId] : null
+  const eventConfig = AI_EVENT_POOL.find((item) => item.id === event.eventId || item.effect === event.effect)
+  const playerNation = NATIONS[state.playerNationId] || {}
+  const nationName = nationConfig.name || event.nationId || '未知势力'
+  const localTitle = String(event.title || eventConfig?.name || '事件')
+  const seedTitle = eventConfig?.name || localTitle.replace(`${nationName}：`, '')
+
+  return {
+    language: 'zh-CN',
+    game: '那就战！世界统一模拟器',
+    title: seedTitle,
+    effect: event.effect,
+    nationId: event.nationId,
+    nationName,
+    nodeName: node?.name || '',
+    eventType: eventConfig?.type || event.type,
+    worldRules: [
+      'AI 只生成文案，不改变数值。',
+      '事件影响已经由后端规则引擎结算。',
+      '不得直接导致国家灭亡、城池易主、路线改变或战争宣告。',
+      '事件应合理克制，不能大幅增强或削弱国家。',
+    ],
+    day: state.day,
+    route: state.route || '未选择',
+    playerNation: {
+      id: state.playerNationId,
+      name: playerNation.name,
+      race: playerNation.race,
+    },
+    event: {
+      id: event.eventId,
+      effect: event.effect,
+      localTitle: event.title,
+      type: event.type,
+      major: Boolean(event.major),
+      localPublicText: event.text,
+      localResultText: event.resultText,
+      configName: eventConfig?.name || event.title,
+      configType: eventConfig?.type || event.type,
+    },
+    nation: {
+      id: event.nationId,
+      name: nationName,
+      race: nationConfig.race,
+      personality: nationConfig.aiPersonality,
+      traits: nationConfig.traits || [],
+      resources: {
+        population: nation.population || 0,
+        food: nation.food || 0,
+        gold: nation.gold || 0,
+        wood: nation.wood || 0,
+        stone: nation.stone || 0,
+        ore: nation.ore || 0,
+        knowledge: nation.knowledge || 0,
+        faith: nation.faith || 0,
+        army: nation.army || 0,
+      },
+      domestic: {
+        stability: nation.stability || 0,
+        happiness: nation.happiness || 0,
+        diplomacy: nation.diplomacy || 0,
+        morale: nation.morale || 0,
+        warFatigue: nation.warFatigue || 0,
+      },
+    },
+    node: node
+      ? {
+          id: node.id,
+          name: node.name,
+          role: node.role,
+          terrain: node.terrain,
+          defense: node.defense,
+          alert: node.alert,
+          development: node.development,
+          special: node.special,
+        }
+      : null,
+  }
+}
+
+function applyAiTextToStateEvent(state, event, aiText) {
+  const nationName = NATIONS[event.nationId]?.name || '未知势力'
+  const oldTitle = event.title
+  const nextTitle = `${nationName}：${aiText.title}`
+  const nextPublicText = aiText.publicText || event.text
+  const nextResultText = aiText.resultText || event.resultText
+
+  event.title = nextTitle
+  event.description = aiText.description || event.description
+  event.text = nextPublicText
+  event.resultText = nextResultText
+  event.aiTextProvider = aiText.provider || 'unknown'
+  event.aiTextReason = aiText.reason || null
+
+  const latestIntel = state.aiIntel?.[event.nationId]
+  if (latestIntel?.id === event.id) {
+    latestIntel.title = nextTitle
+    latestIntel.description = event.description
+    latestIntel.text = nextPublicText
+    latestIntel.resultText = nextResultText
+    latestIntel.aiTextProvider = event.aiTextProvider
+    latestIntel.aiTextReason = event.aiTextReason
+  }
+
+  const log = (state.logs || []).find(
+    (item) => item.day === event.day && item.title === oldTitle && ['intel', 'world'].includes(item.type),
+  )
+  if (log) {
+    log.title = nextTitle
+    log.text = nextPublicText
+    log.aiTextProvider = event.aiTextProvider
+    log.aiTextReason = event.aiTextReason
+  }
 }
 
 function serializeGame(record) {

@@ -44,6 +44,8 @@ defineProps({
             <span>第 {{ event.day }} 天触发 · 第 {{ event.resolvedDay }} 天处理</span>
             <strong>{{ event.title }}</strong>
           </div>
+          <p v-if="event.description" class="event-detail-text">{{ event.description }}</p>
+          <p v-if="event.text && event.text !== event.resultText" class="event-public-text">公开情报：{{ event.text }}</p>
           <p>{{ event.resultText }}</p>
         </article>
         <p v-if="!state.eventHistory.length" class="empty-text">还没有处理过随机事件。</p>
