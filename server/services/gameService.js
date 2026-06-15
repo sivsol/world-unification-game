@@ -24,11 +24,13 @@ import {
 } from '../repositories/gameRepository.js'
 import { generateAiEventText } from './aiEventService.js'
 
+// 这一层是“后端业务服务”：路由只负责收发 HTTP，这里负责读档、调用共享规则、再写回数据库。
 export async function listGames() {
   return listGameRecords()
 }
 
 export async function createGame({ name, playerNationId = 'N01', difficultyId = 'standard' }) {
+  // 新游戏只允许玩家选择 selectable 的国家；魔王城等势力由规则引擎自动运行。
   if (!NATIONS[playerNationId]?.selectable) throw badRequest('请选择一个可用国家。')
   if (!DIFFICULTIES[difficultyId]) throw badRequest('未知难度。')
 
@@ -55,10 +57,12 @@ export async function deleteGame(id) {
 
 export async function advanceGameDays(id, { days = 1, autoResolvePending = false, choiceId = null } = {}) {
   return mutateGame(id, async (state) => {
+    // 推进前记录已有 AI 事件 ID，推进后只给“新发生”的 AI 事件补文案。
     const previousAiEventIds = getAiAutoEventIds(state)
     const totalDays = Math.max(1, Math.min(30, Number(days || 1)))
     let next = state
     for (let i = 0; i < totalDays; i += 1) {
+      // 如果存在待处理玩家事件，默认停止推进；这个保护避免跳过玩家选择。
       if (next.pendingEvent) {
         if (!autoResolvePending) break
         const selectedChoice = choiceId || next.pendingEvent.options?.[0]?.id
@@ -67,6 +71,7 @@ export async function advanceGameDays(id, { days = 1, autoResolvePending = false
       next = advanceOneDay(next)
       if (next.pendingEvent && !autoResolvePending) break
     }
+    // AI 文案失败不会影响游戏结算，generateAiEventText 内部会兜底。
     await enrichNewAiEventTexts(next, previousAiEventIds)
     return next
   })
@@ -126,12 +131,14 @@ export async function resolveGameEvent(id, eventId, { choiceId }) {
     if (!state.pendingEvent) throw badRequest('当前没有待处理事件。')
     if (eventId && state.pendingEvent.id !== eventId) throw badRequest('事件 ID 与当前待处理事件不一致。')
     const next = resolvePendingEventChoice(state, choiceId)
+    // 处理完事件后自动继续游戏，除非该选择已经导致游戏结束。
     if (!next.gameOver) next.paused = false
     return next
   })
 }
 
 async function mutateGame(id, mutator) {
+  // 所有写操作都走这个统一入口：读当前存档 -> 修改 state -> 写回 PostgreSQL -> 序列化返回。
   const record = await readGameRecord(id)
   record.state = await mutator(record.state)
   return serializeGame(await writeGameRecord(record))
@@ -142,6 +149,7 @@ function getAiAutoEventIds(state) {
 }
 
 async function enrichNewAiEventTexts(state, previousAiEventIds) {
+  // AI 国家事件先由本地规则结算数值，再并发生成“展示文案”；文案只影响日志文字，不改数值。
   const newEvents = (state.eventHistory || []).filter(
     (event) => event.choiceId === 'ai-auto' && !previousAiEventIds.has(event.id) && !event.aiTextProvider,
   )
@@ -161,6 +169,7 @@ async function enrichNewAiEventTexts(state, previousAiEventIds) {
 }
 
 function createAiEventSeed(state, event) {
+  // 传给大模型的上下文：只给它写文案所需的信息，同时明确禁止它改变规则结果。
   const nationConfig = NATIONS[event.nationId] || {}
   const nation = state.nations?.[event.nationId] || {}
   const node = event.nodeId ? state.nodes?.[event.nodeId] : null
@@ -244,6 +253,7 @@ function createAiEventSeed(state, event) {
 }
 
 function applyAiTextToStateEvent(state, event, aiText) {
+  // 把 AI 文案同步到事件历史、最新情报和日志。这里不做任何资源/战争/外交数值变化。
   const nationName = NATIONS[event.nationId]?.name || '未知势力'
   const oldTitle = event.title
   const nextTitle = `${nationName}：${aiText.title}`

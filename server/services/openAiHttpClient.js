@@ -1,6 +1,8 @@
 import net from 'node:net'
 import tls from 'node:tls'
 
+// Node 的 fetch 不一定会跟随系统“全局代理”，所以这里手写了一个最小的 HTTP CONNECT 客户端。
+// 无代理时走原生 fetch；配置 OPENAI_PROXY_URL 时走代理隧道。
 export async function postJsonToOpenAi(url, { headers = {}, body = {}, timeoutMs = 30000, proxyUrl = '' } = {}) {
   if (proxyUrl) return postJsonViaHttpProxy(url, { headers, body, timeoutMs, proxyUrl })
 
@@ -20,6 +22,11 @@ export async function postJsonToOpenAi(url, { headers = {}, body = {}, timeoutMs
 }
 
 async function postJsonViaHttpProxy(url, { headers = {}, body = {}, timeoutMs, proxyUrl }) {
+  // 代理模式下的请求流程：
+  // 1. 连接本地/远端 HTTP 代理
+  // 2. 用 CONNECT 建立到目标域名 443 的 TCP 隧道
+  // 3. 在隧道里升级 TLS
+  // 4. 手动写入 HTTPS POST 请求并解析响应
   const target = new URL(url)
   const proxy = new URL(proxyUrl)
 
@@ -82,6 +89,7 @@ function connectToProxy(host, port, timeoutMs) {
 function createConnectTunnel(socket, target, proxy, timeoutMs) {
   return new Promise((resolve, reject) => {
     let buffer = Buffer.alloc(0)
+    // CONNECT 必须带端口，例如 api.openai.com:443；只写域名时部分代理会直接断开。
     const connectTarget = `${target.hostname}:${target.port || 443}`
     const timeout = setTimeout(() => {
       cleanup()
@@ -170,6 +178,7 @@ function readUntilClose(socket, timeoutMs) {
 }
 
 function parseHttpResponse(buffer) {
+  // 这里不是通用 HTTP 客户端，只解析模型接口需要的状态行、响应头和 JSON body。
   const headerEnd = buffer.indexOf('\r\n\r\n')
   if (headerEnd === -1) throw new Error('OpenAI 返回了无法解析的 HTTP 响应。')
 
@@ -195,6 +204,7 @@ function parseHttpResponse(buffer) {
 }
 
 function decodeChunkedBody(buffer) {
+  // 某些代理/服务端会使用 Transfer-Encoding: chunked，这里把分块 body 还原成完整 JSON。
   const chunks = []
   let offset = 0
 

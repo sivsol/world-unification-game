@@ -2,6 +2,7 @@ import { env } from '../config/env.js'
 import { badRequest } from '../lib/errors.js'
 import { postJsonToOpenAi } from './openAiHttpClient.js'
 
+// AI 必须返回这四个字段。注意：AI 只负责展示文本，游戏数值已经由本地规则结算。
 const EVENT_TEXT_SCHEMA = {
   type: 'object',
   additionalProperties: false,
@@ -17,6 +18,7 @@ const EVENT_TEXT_SCHEMA = {
 export async function generateAiEventText(seed = {}) {
   if (!seed || typeof seed !== 'object') throw badRequest('缺少事件上下文。')
 
+  // 本地兜底永远先准备好：没配 Key、接口报错、模型返回异常时都不会阻塞游戏运行。
   const fallback = createFallbackEventText(seed)
   if (!env.aiEventTextEnabled) {
     return {
@@ -49,9 +51,10 @@ export async function generateAiEventText(seed = {}) {
 }
 
 export function getAiEventStatus() {
+  // 给命令行测试和后端诊断用；前端玩家界面不展示这类开发信息。
   const hasApiKey = Boolean(env.openaiApiKey)
   const hasModel = Boolean(env.openaiModel)
-  const configured = env.aiEventTextEnabled && hasApiKey && hasModel
+  const configured = env.aiEventTextEnabled && hasModel && (!env.aiEventRequiresApiKey || hasApiKey)
 
   return {
     enabled: env.aiEventTextEnabled,
@@ -61,6 +64,7 @@ export function getAiEventStatus() {
     providerName: env.aiEventProvider,
     apiMode: env.aiEventApiMode,
     apiKeyEnv: env.aiEventApiKeyEnv,
+    requiresApiKey: env.aiEventRequiresApiKey,
     model: env.openaiModel || '',
     timeoutMs: env.aiEventTextTimeoutMs,
     testTimeoutMs: env.aiEventTestTimeoutMs,
@@ -71,6 +75,7 @@ export function getAiEventStatus() {
 }
 
 export async function testAiEventConnection() {
+  // 这个测试会真的请求一次模型接口，用于确认 Key、代理、模型名、Base URL 是否都可用。
   const status = getAiEventStatus()
   if (!status.enabled) {
     return {
@@ -79,7 +84,7 @@ export async function testAiEventConnection() {
       message: 'AI_EVENT_TEXT_ENABLED=false，当前不会调用 OpenAI。',
     }
   }
-  if (!status.hasApiKey) {
+  if (env.aiEventRequiresApiKey && !status.hasApiKey) {
     return {
       ...status,
       connected: false,
@@ -133,20 +138,20 @@ export async function testAiEventConnection() {
 }
 
 function isOpenAiConfigured() {
-  return env.aiEventTextEnabled && Boolean(env.openaiApiKey) && Boolean(env.openaiModel)
+  return env.aiEventTextEnabled && Boolean(env.openaiModel) && (!env.aiEventRequiresApiKey || Boolean(env.openaiApiKey))
 }
 
 async function requestOpenAiEventText(seed, fallback, options = {}) {
+  // 这里同时兼容两类接口：
+  // - OpenAI Responses API: /responses
+  // - OpenAI 兼容 Chat Completions: /chat/completions，例如 DashScope 千问
   const timeoutMs = options.timeoutMs || env.aiEventTextTimeoutMs
   const maxOutputTokens = options.maxOutputTokens || 420
   try {
     const response = await postJsonToOpenAi(getAiEndpoint(), {
       timeoutMs,
       proxyUrl: env.openaiProxyUrl,
-      headers: {
-        Authorization: `Bearer ${env.openaiApiKey}`,
-        'Content-Type': 'application/json',
-      },
+      headers: createAiRequestHeaders(),
       body: createAiRequestBody(seed, maxOutputTokens),
     })
 
@@ -162,24 +167,53 @@ async function requestOpenAiEventText(seed, fallback, options = {}) {
   }
 }
 
+function createAiRequestHeaders() {
+  const headers = { 'Content-Type': 'application/json' }
+  if (env.openaiApiKey) headers.Authorization = `Bearer ${env.openaiApiKey}`
+  return headers
+}
+
 function getAiEndpoint() {
+  // Base URL 不包含最后的接口路径，具体路径由 apiMode 决定。
+  if (env.aiEventProvider === 'ollama') return `${env.openaiBaseUrl.replace(/\/v1$/i, '')}/api/chat`
   return `${env.openaiBaseUrl}/${env.aiEventApiMode === 'chat' ? 'chat/completions' : 'responses'}`
 }
 
 function createAiRequestBody(seed, maxOutputTokens) {
+  // 为了让不同模型都稳定返回 JSON，Chat 模式除了 response_format，也在提示词中重复约束输出格式。
   const systemPrompt =
     '你是幻想策略游戏的事件文案生成器。只生成合理、克制、符合世界观的事件文本；不得改变数值；不得直接导致国家灭亡、城市易主或路线强制改变。'
   const userPrompt = [
+    ...(env.aiEventProvider === 'ollama' ? ['/no_think'] : []),
     '请根据下面的事件上下文生成中文事件文案。',
     '边界：AI 只负责文案，不负责数值；不要新增任何实际效果；不要让国家直接灭亡、城池直接易主或路线强制改变。',
     '风格：符合国家种族、AI 性格、当前世界路线和事件类型；描述要克制可信，像策略游戏事件日志。',
     '必须只输出一个 JSON 对象，不要输出 Markdown，不要输出额外解释。',
     'JSON 字段必须为：title, description, publicText, resultText。',
+    '字段要求：title 是 2-12 个汉字的事件名，不要复述规则；description 是具体情报描述；publicText 是玩家能看到的公开消息；resultText 是简短结算结果。',
+    '示例 title：粮仓调度、边境戒严、深渊整编、古林仪式。',
     JSON.stringify(seed),
   ].join('\n')
 
-  if (env.aiEventApiMode === 'chat') {
+  if (env.aiEventProvider === 'ollama') {
     return {
+      model: env.openaiModel,
+      stream: false,
+      think: false,
+      format: 'json',
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt },
+      ],
+      options: {
+        num_predict: maxOutputTokens,
+        temperature: 0.35,
+      },
+    }
+  }
+
+  if (env.aiEventApiMode === 'chat') {
+    const body = {
       model: env.openaiModel,
       messages: [
         { role: 'system', content: systemPrompt },
@@ -188,6 +222,8 @@ function createAiRequestBody(seed, maxOutputTokens) {
       response_format: { type: 'json_object' },
       max_tokens: maxOutputTokens,
     }
+    if (env.aiEventProvider === 'ollama') body.think = false
+    return body
   }
 
   return {
@@ -210,6 +246,7 @@ function createAiRequestBody(seed, maxOutputTokens) {
 }
 
 function formatOpenAiClientError(error) {
+  // Node 的 fetch/代理错误经常只有 “fetch failed”，这里尽量翻译成能操作的提示。
   const causeCode = error.cause?.code
   const causeMessage = error.cause?.message
   if (causeCode === 'UND_ERR_CONNECT_TIMEOUT') {
@@ -226,7 +263,9 @@ async function readOpenAiError(response) {
 }
 
 function extractOutputText(payload) {
+  // Responses API 和 Chat Completions 的返回结构不同，这里统一抽出模型文本。
   if (typeof payload.output_text === 'string') return payload.output_text
+  if (typeof payload.message?.content === 'string') return payload.message.content
   const chatText = payload.choices?.[0]?.message?.content
   if (typeof chatText === 'string') return chatText
   const chunks = []
@@ -239,6 +278,7 @@ function extractOutputText(payload) {
 }
 
 function parseEventTextJson(text) {
+  // 部分兼容模型会把 JSON 包在 ```json 代码块里；这里做一次温和清洗。
   const trimmed = String(text || '').trim()
   const withoutFence = trimmed.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '')
   try {
@@ -266,6 +306,7 @@ function trimText(value, fallback, maxLength) {
 }
 
 function createFallbackEventText(seed) {
+  // 无 AI 或 AI 失败时的本地文案库。它要足够具体，避免事件又退回“地方异动”。
   const nation = seed.nation || {}
   const event = seed.event || {}
   const node = seed.node || {}

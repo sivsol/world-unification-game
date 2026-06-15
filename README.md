@@ -125,12 +125,13 @@ POST /api/ai-events/generate-text
 可在 `.env` 或 `server/.env` 中配置：
 
 ```sh
-DASHSCOPE_API_KEY=你的阿里云百炼 key
-AI_EVENT_PROVIDER=dashscope
+OLLAMA_API_KEY=
+AI_EVENT_PROVIDER=ollama
 AI_EVENT_API_MODE=chat
-AI_EVENT_API_KEY_ENV=DASHSCOPE_API_KEY
-OPENAI_MODEL=qwen3.6-flash
-OPENAI_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
+AI_EVENT_API_KEY_ENV=OLLAMA_API_KEY
+AI_EVENT_REQUIRES_API_KEY=false
+OPENAI_MODEL=qwen3.5:4b
+OPENAI_BASE_URL=http://127.0.0.1:11434/v1
 OPENAI_PROXY_URL=
 AI_EVENT_TEXT_ENABLED=true
 AI_EVENT_TEXT_TIMEOUT_MS=12000
@@ -147,7 +148,13 @@ npm run ai:test
 
 如果连接成功，后续 AI 国家事件会优先使用模型生成文案；如果失败，会显示失败原因并继续使用本地兜底文案。
 
-如果测试提示命令行无法连接模型接口，但浏览器能访问，通常是后端 Node 进程没有走你的代理/VPN。可以把代理软件里的 HTTP/Mixed 端口填到 `OPENAI_PROXY_URL`，例如：
+本地 Ollama 不需要 API Key，也不需要代理。请先确认已经运行：
+
+```sh
+ollama run qwen3.5:4b
+```
+
+如果改回云端模型，且测试提示命令行无法连接模型接口，但浏览器能访问，通常是后端 Node 进程没有走你的代理/VPN。可以把代理软件里的 HTTP/Mixed 端口填到 `OPENAI_PROXY_URL`，例如：
 
 ```sh
 OPENAI_PROXY_URL=http://127.0.0.1:7890

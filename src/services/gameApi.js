@@ -1,5 +1,6 @@
 const ACTIVE_GAME_ID_KEY = 'world-unification-game-active-server-game-id'
 
+// 前端 API 客户端保持很薄：只负责请求后端，所有游戏规则和存档写入都由后端处理。
 async function requestJson(path, options = {}) {
   const response = await fetch(path, {
     ...options,
@@ -25,6 +26,7 @@ function post(path, body = {}) {
 }
 
 export function getActiveGameId() {
+  // localStorage 只保存“当前选中的后端存档 ID”，真正的游戏状态保存在 PostgreSQL。
   return window.localStorage?.getItem(ACTIVE_GAME_ID_KEY) || ''
 }
 

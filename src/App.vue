@@ -26,6 +26,7 @@ const actionMessage = ref('')
 let tickTimer = null
 let autoSaveTimer = null
 
+// 左侧主导航的页面定义。新增页面时通常只需要在这里登记，再在模板中挂载对应组件。
 const gamePages = [
   { id: 'build', label: '城市建设', hint: '税率、人口、建筑升级' },
   { id: 'tech', label: '科技研究', hint: '研究项目与已完成科技' },
@@ -45,6 +46,7 @@ const pendingEventNode = computed(() => {
 
 onMounted(() => {
   refreshSaveStatus()
+  // 自动存档只负责把当前前端状态覆盖到后端；真正的规则结算仍然在后端接口里完成。
   autoSaveTimer = window.setInterval(() => {
     if (state.value) persistState()
   }, GAME_RULES.autoSaveIntervalMs)
@@ -58,6 +60,7 @@ onBeforeUnmount(() => {
 watch(
   () => [state.value?.paused, state.value?.speed, state.value?.gameOver, state.value?.pendingEvent?.id],
   () => {
+    // 实时发展由这个定时器驱动：游戏未暂停、未结束、没有待处理事件时，按速度自动推进天数。
     if (tickTimer) window.clearInterval(tickTimer)
     tickTimer = null
     if (!state.value || state.value.paused || state.value.gameOver || state.value.pendingEvent) return
@@ -70,6 +73,7 @@ watch(
 watch(
   () => state.value?.pendingEvent?.id,
   (eventId) => {
+    // 重大事件弹出时默认暂停，让玩家先做选择；是否暂停由游戏设置 pauseOnMajorEvent 控制。
     if (eventId && state.value?.pauseOnMajorEvent) {
       state.value.paused = true
       persistState()
@@ -78,6 +82,7 @@ watch(
 )
 
 async function refreshSaveStatus() {
+  // 启动页只需要知道“有没有可继续的存档”，具体存档内容在点击继续时再读取。
   await withServerError(async () => {
     const activeId = gameApi.getActiveGameId()
     if (activeId) {
@@ -99,6 +104,7 @@ async function refreshSaveStatus() {
 }
 
 function commitGame(game) {
+  // 所有后端动作返回的 game 都在这里统一落到前端状态，避免各页面各自维护状态副本。
   if (!game) return
   currentGameId.value = game.id
   gameApi.setActiveGameId(game.id)
@@ -107,6 +113,7 @@ function commitGame(game) {
 }
 
 async function persistState() {
+  // 仍有少量 UI 操作会直接改变 state，例如选中节点、暂停/倍速；这些通过 replace 接口持久化。
   if (!state.value || !currentGameId.value || syncing.value) return
   await withServerError(async () => {
     const game = await gameApi.replaceGameState(currentGameId.value, state.value)
@@ -200,6 +207,7 @@ async function manualSave() {
 }
 
 function resolveEvent(choiceId) {
+  // 事件处理也走后端：后端会结算选择效果，并在未结束游戏时自动恢复运行。
   if (!state.value?.pendingEvent) return
   runServerAction(async () => {
     const game = await gameApi.resolveEvent(currentGameId.value, state.value.pendingEvent.id, choiceId)
@@ -249,6 +257,7 @@ function attack(mode) {
 }
 
 async function runServerAction(action, message = '正在同步游戏状态...') {
+  // 防止玩家快速连点造成并发写存档。所有会修改游戏状态的按钮都应走这个包装函数。
   if (syncing.value) {
     serverError.value = '上一条操作还在结算中，请稍等一下。'
     return
@@ -268,6 +277,7 @@ async function runServerAction(action, message = '正在同步游戏状态...') 
 }
 
 async function withServerError(action) {
+  // 用于启动检查、自动存档这类“非玩家主动按钮”的请求；不阻塞全局 syncing。
   serverError.value = ''
   try {
     await action()

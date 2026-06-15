@@ -50,6 +50,7 @@ const STARTING_BUILDINGS = {
 const STARTING_WORKERS = {
 }
 
+// shared/gameEngine.js 是游戏规则核心。前端只用它做显示判断，真正会改存档的规则结算由后端调用。
 export function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value))
 }
@@ -63,6 +64,7 @@ function cloneGameState(state) {
 }
 
 export function createNewGame(playerNationId, difficultyId = 'standard') {
+  // 创建完整初始状态：国家、地图节点、外交关系、事件冷却、玩家默认编队都在这里初始化。
   const difficulty = DIFFICULTIES[difficultyId] || DIFFICULTIES.standard
   const nations = Object.fromEntries(
     Object.values(NATIONS).map((nation) => {
@@ -371,6 +373,7 @@ export function getSurpriseState(state, targetNodeId) {
 }
 
 export function advanceOneDay(state) {
+  // 每推进一天的总入口。顺序很重要：先完成建设/研究，再增长资源，再让 AI 行动，最后检查事件和结局。
   if (state.gameOver || state.pendingEvent) return state
   const next = cloneGameState(state)
   next.day += 1
@@ -391,6 +394,7 @@ export function advanceOneDay(state) {
 }
 
 function applyDailyNationGrowth(state, nationId) {
+  // 每日资源变化由人口、税率、建筑工人、科技、战争疲劳共同决定。
   const nationConfig = NATIONS[nationId]
   const nation = state.nations[nationId]
   const tax = TAX_POLICIES[nation.taxPolicy] || TAX_POLICIES.standard
@@ -523,6 +527,7 @@ export function getBuildingWorkerCapacity(nation, buildingId) {
 }
 
 export function calculateDailyResourceRates(state, nationId = state.playerNationId) {
+  // 给资源面板显示的“日产出/消耗”也用这个函数，确保 UI 展示和真实结算一致。
   const nation = state.nations[nationId]
   if (!nation) return {}
   ensureNationWorkforce(nation)
@@ -634,12 +639,14 @@ function applyDefensiveInfrastructure(state, nationId, buildingEffects, techEffe
 }
 
 function maybeTriggerRandomEvents(state) {
+  // 玩家事件优先检查；如果玩家事件需要处理，就不继续触发 AI 事件，避免同一天弹太多东西。
   maybeTriggerPlayerRandomEvent(state)
   if (state.pendingEvent) return
   maybeTriggerAiNationRandomEvents(state)
 }
 
 function maybeTriggerPlayerRandomEvent(state) {
+  // 玩家事件分两类：重大事件进入 pendingEvent 等玩家选择；普通事件自动选择默认处理方式并写入日志。
   const player = state.nations[state.playerNationId]
   if (state.pendingEvent) return
   player.eventCooldown = Math.min(Number(player.eventCooldown || PLAYER_MINOR_EVENT_COOLDOWN[1]), PLAYER_MINOR_EVENT_COOLDOWN[1])
@@ -661,6 +668,7 @@ function maybeTriggerPlayerRandomEvent(state) {
 }
 
 function maybeTriggerAiNationRandomEvents(state) {
+  // AI 国家也会发生本地随机事件，但不弹窗；结果直接结算并记录为情报/世界日志。
   const lastAiEventDay = Number(state.lastAiEventDay || 0)
   const aiEventCooldown = Math.min(Number(state.aiEventCooldown || AI_GLOBAL_EVENT_COOLDOWN_PEACE[1]), AI_GLOBAL_EVENT_COOLDOWN_PEACE[1])
   if (state.day - lastAiEventDay < aiEventCooldown) return
@@ -749,6 +757,7 @@ function getAiEventCooldown(event) {
 }
 
 function chooseEventCandidate(state, nationId, pool) {
+  // 事件池先按条件筛选，再按权重抽取。条件负责“能不能发生”，权重负责“更容易发生什么”。
   const nation = state.nations[nationId]
   const ownedNodes = getOwnedNodes(state, nationId)
   if (!nation || !ownedNodes.length) return null
@@ -900,6 +909,7 @@ function createInteractiveEvent(state, event, node, nationId = state.playerNatio
 }
 
 export function resolvePendingEventChoice(state, choiceId) {
+  // 玩家事件的唯一结算入口。选择效果结算后会进入历史记录，并清空 pendingEvent。
   if (!state.pendingEvent) return state
   const next = cloneGameState(state)
   const pending = next.pendingEvent
@@ -1136,6 +1146,7 @@ function resolvePilgrimageChoice(nation, choiceId) {
 }
 
 function applyAiRandomEvent(state, nationId, event, node) {
+  // AI 事件只走本地数值规则；AI 文案补全在后端 gameService 里做。
   const result = resolveAiEventEffect(state, nationId, event, node)
   recordAiEventIntel(state, nationId, event, node, result)
 }
@@ -1315,6 +1326,7 @@ function resolveAiEventEffect(state, nationId, event, node) {
 }
 
 function recordAiEventIntel(state, nationId, event, node, result) {
+  // AI 事件不是全部公开：重大事件、魔王城事件、盟友/敌人/接壤国家的情报更容易被玩家看到。
   if (!state.aiIntel) state.aiIntel = {}
   if (!state.eventHistory) state.eventHistory = []
   const nationName = NATIONS[nationId]?.name || '未知势力'
@@ -1371,6 +1383,7 @@ function ownedFoodBase(node) {
 }
 
 function runAiStrategicTick(state) {
+  // AI 不需要每天都做复杂决策：每 3/7 天处理发展，每 7 天再评估扩张，降低计算和日志噪音。
   const shouldDevelop = state.day % 3 === 0 || state.day % 7 === 0
   const shouldStrategize = state.day % 7 === 0
   if (!shouldDevelop && !shouldStrategize) return
@@ -1419,6 +1432,7 @@ function runAiStrategicTick(state) {
 }
 
 function runAiDevelopmentChoice(state, nationId) {
+  // AI 的内政比较保守：先自动分配工人，再尝试研究，最后按国家偏好排队建设。
   const nation = state.nations[nationId]
   autoAssignAiWorkers(state, nationId)
 
@@ -1460,6 +1474,7 @@ function getAiPreferredBuildings(nationId) {
 }
 
 function autoAssignAiWorkers(state, nationId) {
+  // AI 工人分配遵循“缺粮优先农田，否则按国家偏好”的简单策略，避免 AI 国家资源停滞。
   if (nationId === state.playerNationId) return
   const nation = state.nations[nationId]
   if (!nation || !nation.alive) return
@@ -1667,6 +1682,7 @@ function validateFormationUnlocks(state) {
 }
 
 export function startConstruction(state, buildingId) {
+  // 玩家开始建设：校验科技、等级上限、土地、资源，然后加入建设队列。
   const next = cloneGameState(state)
   const nation = next.nations[next.playerNationId]
   const building = BUILDINGS[buildingId]
@@ -1713,6 +1729,7 @@ export function startConstruction(state, buildingId) {
 }
 
 export function startResearch(state, techId) {
+  // 玩家开始研究：一次只能有一个当前研究，研究完成时在每日推进里写入 technologies。
   const next = cloneGameState(state)
   const nation = next.nations[next.playerNationId]
   const tech = TECHNOLOGIES[techId]
@@ -1749,6 +1766,7 @@ export function startResearch(state, techId) {
 }
 
 export function performNationalAction(state, actionId, targetNodeId = null) {
+  // 国家行动是“内政按钮”的统一入口，例如开垦、征兵、侦察等；效果由 NATIONAL_ACTIONS 定义。
   const next = cloneGameState(state)
   const nation = next.nations[next.playerNationId]
   const action = NATIONAL_ACTIONS[actionId]
@@ -1810,6 +1828,7 @@ export function performNationalAction(state, actionId, targetNodeId = null) {
 }
 
 export function performDiplomacyAction(state, targetNationId, actionId) {
+  // 外交动作只改变外交关系/联盟/敌对等状态，不直接改地图归属。
   const next = cloneGameState(state)
   const player = next.nations[next.playerNationId]
   const target = next.nations[targetNationId]
@@ -1898,6 +1917,7 @@ export function updateBuildingWorkers(state, buildingId, value) {
 }
 
 export function updateFormation(state, path, value) {
+  // 编队更新支持 front.unitId 这类路径写法，方便前端每个输入框只提交一个字段。
   const next = cloneGameState(state)
   const [line, key] = path.split('.')
   const nation = next.nations[next.playerNationId]
@@ -1931,6 +1951,7 @@ export function updateFormationType(state, formationId) {
 }
 
 export function resolvePlayerAttack(state, targetNodeId, attackMode = 'declare') {
+  // 玩家战争总入口：决定路线、校验编队和兵力、计算胜率/伤亡、处理占领和灭国。
   const next = cloneGameState(state)
   const target = next.nodes[targetNodeId]
   if (!target || target.ownerId === next.playerNationId) return next
@@ -2046,6 +2067,7 @@ export function resolvePlayerAttack(state, targetNodeId, attackMode = 'declare')
 }
 
 function calculateBattle(state, target, mode) {
+  // 战斗计算分三线：前排/中军/后排分别算战力，再汇总成胜率、伤亡率和战报描述。
   const formation = FORMATIONS[state.formation.formationId] || FORMATIONS.balanced
   const attacker = state.nations[state.playerNationId]
   const defender = state.nations[target.ownerId]
@@ -2133,6 +2155,7 @@ function calculateBattle(state, target, mode) {
 }
 
 function getDemonAllianceBattleSupport(state, target) {
+  // 讨魔路线下，攻击魔王城时联盟国提供胜率和减伤支援；这就是“联盟存在感”的主要数值来源。
   if (state.route !== 'demon' || target.ownerId !== 'M01') return { allyCount: 0, supportPower: 0, winBonus: 0, casualtyReduction: 0 }
   const player = state.nations[state.playerNationId]
   const allies = (player.allies || []).filter((id) => id !== state.playerNationId && id !== 'M01' && state.nations[id]?.alive)
@@ -2155,6 +2178,7 @@ function getTerrainFactor(unit, terrain, attacking) {
 }
 
 function handleCapitalFall(state, oldOwner, target) {
+  // 首都失守通常灭国；带 revival 机制的宗教国等可以在满足条件时延缓灭亡。
   const ownerConfig = NATIONS[oldOwner]
   if (!target.capital || !ownerConfig) return
 
@@ -2219,6 +2243,7 @@ export function getNationResource(state, nationId, key) {
 }
 
 export function getComprehensivePower(state, nationId) {
+  // 综合国力用于路线解锁、外交判断、AI 是否敢进攻等，不是单纯军力。
   const nation = state.nations[nationId]
   const nodes = getOwnedNodes(state, nationId)
   if (!nation) return 0
