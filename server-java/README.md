@@ -55,7 +55,7 @@ export DATABASE_URL="jdbc:postgresql://localhost:5432/world_unification_game"
 export DB_USERNAME=postgres
 export DB_PASSWORD=postgres
 
-# （可选）AI 事件文案，本地 Ollama 模式：
+# 如需 AI 事件文案，本地 Ollama 模式：
 export AI_EVENT_PROVIDER=ollama
 export AI_EVENT_API_MODE=chat
 export AI_EVENT_API_KEY_ENV=OLLAMA_API_KEY
